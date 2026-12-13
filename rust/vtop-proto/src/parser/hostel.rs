@@ -198,6 +198,30 @@ fn booking_table(html: &str) -> Option<Element<'_>> {
     })
 }
 
+/// Whether `id` can be an outing pass id (`L…` general/vacation, `W…`
+/// weekend), matching what the pass download accepts.
+fn valid_pass_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 32
+        && id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+}
+
+/// The pass id in a download URL (`…/downloadOutingForm/W123`,
+/// `…/downloadLeavePass/L123?csrf=…`), wherever VTOP put it: `href`,
+/// `data-url`, `data-leave-url`, `formaction` or an `onclick` string.
+fn pass_id_in(value: &str) -> Option<String> {
+    let rest = ["downloadOutingForm/", "downloadLeavePass/"]
+        .iter()
+        .find_map(|marker| value.split(marker).nth(1))?;
+    let id: String = rest
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+        .collect();
+    valid_pass_id(&id).then_some(id)
+}
+
 /// One row of `#BookingRequests`, its cells keyed by normalized header.
 struct RequestRow {
     cells: Vec<(String, String)>,
@@ -257,17 +281,39 @@ fn request_rows(table: Element<'_>) -> Vec<RequestRow> {
                     .then(|| attrs.get("onclick"))
                     .flatten()
                     .filter(|call| call.contains("deleteStudentBookingInfo"));
-                if is_link && delete_call.is_none() {
-                    if pass_id.is_empty()
-                        && let Some(url) = attrs
-                            .get("data-url")
-                            .or_else(|| attrs.get("data-leave-url"))
-                        && let Some(id) = url
-                            .split('?')
-                            .next()
-                            .and_then(|path| path.rsplit('/').next())
-                    {
-                        pass_id = id.to_string();
+                // The pass control's shape differs by page: general rows
+                // carry `<a data-url="…/downloadLeavePass/L…">`, while the
+                // weekend "Download OutPass" control does not use
+                // `data-url`/`data-leave-url` on an anchor, so scan every
+                // attribute a download URL can hide in, on links and
+                // buttons alike. Delete controls stay excluded so a
+                // pending row's booking id never becomes a pass id.
+                let is_control = is_link || name.eq_ignore_ascii_case("button");
+                if is_control && delete_call.is_none() && pass_id.is_empty() {
+                    if let Some(id) = [
+                        "data-url",
+                        "data-leave-url",
+                        "href",
+                        "formaction",
+                        "onclick",
+                    ]
+                    .into_iter()
+                    .filter_map(|attr| attrs.get(attr))
+                    .find_map(|value| pass_id_in(&value))
+                    .or_else(|| {
+                        // `data-leave-url` names the pass download even
+                        // when its path carries no known endpoint marker.
+                        attrs
+                            .get("data-leave-url")
+                            .and_then(|url| {
+                                url.split('?')
+                                    .next()
+                                    .and_then(|path| path.rsplit('/').next())
+                                    .map(str::to_string)
+                            })
+                            .filter(|id| valid_pass_id(id))
+                    }) {
+                        pass_id = id;
                     }
                 } else if cancel_id.is_empty()
                     && let Some(call) = delete_call
@@ -873,5 +919,48 @@ mod tests {
                 assert!(!parse_cancel_response(&html, "L1").cancelled);
             }
         }
+    }
+
+    /// The weekend "Download OutPass" control does not carry the pass id
+    /// the way general rows do (`<a data-url>`); every shape VTOP can put
+    /// the download URL in must still yield the `W…` id. Fixtures are
+    /// reconstructed from the evidenced download target
+    /// (`hostel/downloadOutingForm/W…`), not captured live markup.
+    #[test]
+    fn weekend_pass_id_from_any_download_control() {
+        for download in [
+            r##"<a href="/vtop/hostel/downloadOutingForm/W24859931194">Download</a>"##,
+            r##"<a href="hostel/downloadOutingForm/W24859931194?csrf=abc">Download</a>"##,
+            r##"<button onclick="window.location='/vtop/hostel/downloadOutingForm/W24859931194'">Download OutPass</button>"##,
+            r##"<button formaction="/vtop/hostel/downloadOutingForm/W24859931194">Download OutPass</button>"##,
+            r##"<a data-url="/vtop/hostel/downloadOutingForm/W24859931194">Download</a>"##,
+            r##"<a data-leave-url="/vtop/hostel/downloadOutingForm/W24859931194">Download</a>"##,
+        ] {
+            let html = format!(
+                r##"<table id="BookingRequests"><tr><th>S.No</th><th>Place Of Visit</th>
+                <th>Status</th><th>Download OutPass</th></tr>
+                <tr><td>1</td><td>Vijayawada</td>
+                <td>Outing Request Accepted</td><td>{download}</td></tr></table>"##
+            );
+            let data = parse_weekend_outing(&html, 0);
+            assert_eq!(data.records[0].pass_id, "W24859931194", "{html}");
+            assert_eq!(data.records[0].cancel_id, "", "{html}");
+        }
+    }
+
+    #[test]
+    fn pending_weekend_row_never_fabricates_a_pass_id() {
+        // A pending row's delete control carries the booking id; it must
+        // stay a cancel id, and a non-download data-url is not a pass.
+        let html = r##"<table id="BookingRequests"><tr><th>S.No</th><th>Place Of Visit</th>
+            <th>Action</th><th>Status</th><th>Download OutPass</th></tr>
+            <tr><td>1</td><td>Vijayawada</td>
+            <td><button onclick="deleteStudentBookingInfo(this.getAttribute('data-bookingId'));"
+              data-bookingId="W26135162259">x</button>
+              <a data-url="/vtop/hostel/weekendOuting">view</a></td>
+            <td>Waiting for Approval</td><td></td></tr></table>"##;
+        let data = parse_weekend_outing(html, 0);
+        assert_eq!(data.records[0].pass_id, "");
+        assert_eq!(data.records[0].cancel_id, "W26135162259");
     }
 }
