@@ -1,0 +1,135 @@
+name: Build Debug APK (OD feature)
+on:
+  push:
+    branches: [build/od-test-apk]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: build-debug-apk-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  MISE_AUTO_INSTALL: "false"
+jobs:
+  build-apk:
+    name: Build debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Set up mise
+        uses: jdx/mise-action@c37c93293d6b742fc901e1406b8f764f6fb19dac # v2
+        with:
+          install_args: java kotlin-toolchain
+          cache: true
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: nightly-2026-11-01
+          components: rust-src
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: rust
+          cache-on-failure: true
+      - name: Test OD marks logic
+        working-directory: rust
+        run: cargo test -p vmate-domain od_marks
+      - name: Install boltffi_cli
+        run: cargo install boltffi_cli --version 0.32.1 --locked
+      - name: Set up Android NDK
+        id: ndk
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
+        with:
+          ndk-version: r28c
+          add-to-path: false
+      - name: Build Rust library
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+          VMATE_SERVER_URL: ${{ vars.VMATE_SERVER_URL || 'https://vmate.aster0.dev' }}
+        run: mise run rust-android
+      - name: Cache Kotlin Toolchain downloads
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            ~/.cache/JetBrains/Kotlin
+            !~/.cache/JetBrains/Kotlin/telemetry
+            ~/.gradle/caches
+            ~/.gradle/wrapper/dists
+            !~/.gradle/caches/**/*.lock
+          key: kotlin-deps-${{ runner.os }}-${{ hashFiles('kotlin', 'project.yaml', '**/module.yaml') }}
+          restore-keys: kotlin-deps-${{ runner.os }}-
+      - name: Cache Kotlin build
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: |
+            build
+            !build/logs
+            !build/reports
+            !build/artifacts/CompiledJvmArtifact/*Test*
+            !build/incremental.state/*compile*Test*
+            !build/*.apk
+            !build/*.apk.idsig
+            !build/*.aab
+          key: kotlin-build-v2-${{ runner.os }}-${{ github.sha }}
+          restore-keys: kotlin-build-v2-${{ runner.os }}-
+      # Maven Central rate-limits (429) fresh runners; retry so each attempt
+      # resumes from the downloads already cached in this job.
+      - name: Build app
+        run: |
+          for attempt in 1 2 3 4; do
+            if ./kotlin build; then exit 0; fi
+            echo "kotlin build attempt $attempt failed; waiting before retry"
+            sleep 90
+          done
+          ./kotlin build
+      - name: Test
+        run: |
+          for attempt in 1 2 3; do
+            if ./kotlin test; then exit 0; fi
+            echo "kotlin test attempt $attempt failed; waiting before retry"
+            sleep 90
+          done
+          ./kotlin test
+      - name: Upload debug APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: vitapmate-debug-apk
+          path: build/tasks/_app_buildAndroidDebug/gradle-project-debug.apk
+          if-no-files-found: error
+          retention-days: 30
+      # Release (minified/R8) build at real speed, signed with a persistent
+      # test key from the OD_TEST_KEYSTORE_B64 secret so successive test
+      # builds install over each other. Not the Play upload key.
+      - name: Configure test signing
+        env:
+          OD_TEST_KEYSTORE_B64: ${{ secrets.OD_TEST_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$OD_TEST_KEYSTORE_B64" ]; then
+            echo "OD_TEST_KEYSTORE_B64 secret is not set" >&2; exit 1
+          fi
+          mkdir -p keystore
+          printf '%s' "$OD_TEST_KEYSTORE_B64" | base64 --decode > keystore/od-test.keystore
+          printf 'storeFile=od-test.keystore\npassword=android\nkeyAlias=androiddebugkey\n' > keystore/keystore.properties
+          mise run signing
+      - name: Build release app
+        run: |
+          for attempt in 1 2 3 4 5 6 7 8; do
+            if ./kotlin build -v release; then exit 0; fi
+            echo "kotlin release build attempt $attempt failed; waiting before retry"
+            sleep 120
+          done
+          ./kotlin build -v release
+      - name: Remove signing material
+        if: always()
+        run: rm -rf keystore app/keystore.properties
+      - name: Upload release APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: vitapmate-release-apk
+          path: build/tasks/_app_buildAndroidRelease/gradle-project-release.apk
+          if-no-files-found: error
+          retention-days: 30
