@@ -6,6 +6,7 @@ Append user-facing bullets under `[Unreleased]`; run `mise run release-prep` (au
 ## [Unreleased]
 
 ### New
+- Added the Emerald Sovereign theme in Settings → Appearance: emerald and forged steel on near-black stone with a throne-room glow, in Light & Dark, with a glow slider in Theme Studio.
 
 ### Improved
 

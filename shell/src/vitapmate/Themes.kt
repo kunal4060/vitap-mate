@@ -1,6 +1,7 @@
 package vitapmate
 
 import vitapmate.themes.cyberpunk.CyberpunkPack
+import vitapmate.themes.emeraldsovereign.EmeraldSovereignPack
 import vitapmate.themes.holiday.HolidayPack
 import vitapmate.themes.liquidglass.LiquidGlassPack
 import vitapmate.themes.notebook.NotebookPack
@@ -24,6 +25,7 @@ val themePacks: List<ThemePack> = listOf(
     NotebookPack,
     NothingPack,
     CyberpunkPack,
+    EmeraldSovereignPack,
     BuiltInExtrasPack,
 )
 

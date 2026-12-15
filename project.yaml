@@ -26,6 +26,7 @@ modules:
   - iosApp
   - shell
   - themes/cyberpunk
+  - themes/emeraldsovereign
   - themes/holiday
   - themes/liquidglass
   - themes/notebook

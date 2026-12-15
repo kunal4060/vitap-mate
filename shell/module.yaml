@@ -10,6 +10,7 @@ apply:
 dependencies:
   - //design: exported
   - //themes/cyberpunk: exported
+  - //themes/emeraldsovereign: exported
   - //themes/holiday: exported
   - //themes/liquidglass: exported
   - //themes/notebook: exported
