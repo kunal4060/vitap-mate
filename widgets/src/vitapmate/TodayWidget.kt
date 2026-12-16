@@ -238,7 +238,7 @@ object TodayWidget : GlanceAppWidget() {
                         GlanceModifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Today", TextStyle(c.onSurface, 15.sp, FontWeight.Bold), maxLines = 1)
+                        Text("Today", style = TextStyle(c.onSurface, 15.sp, FontWeight.Bold), maxLines = 1)
                         Text(
                             formatDay(day.today, "EEE d MMM"),
                             GlanceModifier.defaultWeight().padding(start = 7.dp),
@@ -290,7 +290,7 @@ object TodayWidget : GlanceAppWidget() {
                             )
                             Text(
                                 if (gap >= 60) "free ${compactMinutes(gap)} · ${rest.size} left" else "${rest.size} left",
-                                TextStyle(c.outline, 11.5.sp, FontWeight.Medium), maxLines = 1,
+                                style = TextStyle(c.outline, 11.5.sp, FontWeight.Medium), maxLines = 1,
                             )
                         }
                     }
@@ -369,9 +369,9 @@ object TodayWidget : GlanceAppWidget() {
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
                             remainingBucket(if (onNow) hero.end - day.minute else hero.start - day.minute),
-                            TextStyle(ink, 17.sp, FontWeight.Bold), maxLines = 1,
+                            style = TextStyle(ink, 17.sp, FontWeight.Bold), maxLines = 1,
                         )
-                        Text(if (onNow) "left" else "to go", TextStyle(ink, 10.5.sp, FontWeight.Medium), maxLines = 1)
+                        Text(if (onNow) "left" else "to go", style = TextStyle(ink, 10.5.sp, FontWeight.Medium), maxLines = 1)
                     }
                 }
             }
