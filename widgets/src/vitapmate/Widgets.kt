@@ -72,7 +72,7 @@ object Widgets {
     const val BADGE_DP = 170
 
     /** Set once the pickers' previews are published; renamed when a widget's look changes, so they publish again. */
-    private const val PREVIEW_SET = "preview_set_widgets_today"
+    private const val PREVIEW_SET = "preview_set_widgets_today_v2"
 
     private val receivers: List<Pair<GlanceAppWidget, KClass<out GlanceAppWidgetReceiver>>> = listOf(
         TimetableWidget to TimetableWidgetReceiver::class,

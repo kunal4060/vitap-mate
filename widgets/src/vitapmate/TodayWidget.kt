@@ -43,6 +43,7 @@ import vitapmate.observability.Log
 import vitapmate.ui.clock
 import vitapmate.ui.compactMinutes
 import vitapmate.ui.dayLabel
+import vitapmate.ui.formatDay
 
 /** Today's classes split around [minute]: done, the one on now, and the rest. Pure, for tests. */
 internal class TodaySplit(val done: List<ClassSlot>, val current: ClassSlot?, val upcoming: List<ClassSlot>)
@@ -92,6 +93,7 @@ object TodayWidget : GlanceAppWidget() {
     private class Day(
         val split: TodaySplit,
         val minute: Int,
+        val today: Int,
         val nextDayHint: String?,
         val noClasses: Boolean,
     )
@@ -118,7 +120,7 @@ object TodayWidget : GlanceAppWidget() {
             slot(660, "CSE2008", "Operating Systems", "CB", "231"),
             slot(720, "CSE2007", "Database Management Systems", "CB", "430"),
         )
-        provideContent { WidgetTheme { Widget(Day(splitToday(classes, 632), 632, null, false), h24 = false) } }
+        provideContent { WidgetTheme { Widget(Day(splitToday(classes, 632), 632, ((clockMs() + IST_OFFSET_MS) / 86_400_000L).toInt(), null, false), h24 = false) } }
     }
 
     private suspend fun load(context: Context): Day? = Widgets.cached(context, "today") { c, f ->
@@ -130,9 +132,9 @@ object TodayWidget : GlanceAppWidget() {
         )
         when (val up = now.classUp) {
             ClassUp.NoTimetable -> null
-            ClassUp.NoneAhead -> Day(split, now.minute, null, now.todayClasses.isEmpty())
+            ClassUp.NoneAhead -> Day(split, now.minute, now.today, null, now.todayClasses.isEmpty())
             is ClassUp.Up -> Day(
-                split, now.minute,
+                split, now.minute, now.today,
                 if (up.day > now.today) {
                     "${dayLabel(up.day, now.today)} ${clock(up.slot.start, false)} · ${up.slot.name}" +
                         placeOf(up.slot).takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
@@ -231,12 +233,23 @@ object TodayWidget : GlanceAppWidget() {
         Box(widgetRoot("timetable", openAction).background(c.widgetBackground).padding(8.dp)) {
             LazyColumn(GlanceModifier.fillMaxSize()) {
                 item {
+                    // Quiet date header, house style: the day anchors, the hero speaks.
                     Row(
-                        GlanceModifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 2.dp, bottom = 6.dp),
+                        GlanceModifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = 4.dp, bottom = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text("Today", GlanceModifier.defaultWeight(), TextStyle(c.onSurface, 14.sp, FontWeight.Bold), maxLines = 1)
-                        Text(clock(day.minute, h24), style = TextStyle(c.onSurfaceVariant, 11.5.sp, FontWeight.Medium), maxLines = 1)
+                        Text("Today", TextStyle(c.onSurface, 15.sp, FontWeight.Bold), maxLines = 1)
+                        Text(
+                            formatDay(day.today, "EEE d MMM"),
+                            GlanceModifier.defaultWeight().padding(start = 7.dp),
+                            TextStyle(c.onSurfaceVariant, 12.sp, FontWeight.Medium), maxLines = 1,
+                        )
+                        Text(
+                            clock(day.minute, h24),
+                            GlanceModifier.cornerRadius(10.dp).background(c.surfaceVariant)
+                                .padding(horizontal = 8.dp, vertical = 3.dp),
+                            TextStyle(c.onSurfaceVariant, 11.5.sp, FontWeight.Medium), maxLines = 1,
+                        )
                     }
                 }
                 if (doneHidden > 0) {
@@ -255,7 +268,7 @@ object TodayWidget : GlanceAppWidget() {
                 itemsIndexed(doneShown) { i, s ->
                     WidgetRow(i, doneShown.size, false, onClick = openAction) {
                         DoneMark()
-                        Text(clock(s.start, h24), GlanceModifier.width(58.dp), TextStyle(c.outline, 12.sp, FontWeight.Medium), maxLines = 1)
+                        Text(clock(s.start, h24), GlanceModifier.width(52.dp), TextStyle(c.outline, 12.sp, FontWeight.Medium), maxLines = 1)
                         Text(s.name, GlanceModifier.defaultWeight(), TextStyle(c.outline, 13.sp, FontWeight.Normal), maxLines = 1)
                         if (placeOf(s).isNotEmpty()) {
                             Text(placeOf(s), GlanceModifier.padding(start = 10.dp), TextStyle(c.outline, 12.sp, FontWeight.Normal), maxLines = 1)
@@ -265,26 +278,42 @@ object TodayWidget : GlanceAppWidget() {
                 item { Hero(day, hero, h24) }
                 val rest = if (split.current != null) split.upcoming else split.upcoming.drop(1)
                 if (rest.isNotEmpty()) {
+                    val gap = split.current?.let { rest.first().start - it.end } ?: 0
                     item {
-                        Text(
-                            "Rest of today",
-                            GlanceModifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 9.dp, bottom = 5.dp),
-                            TextStyle(c.onSurfaceVariant, 12.5.sp, FontWeight.Medium),
-                        )
+                        Row(
+                            GlanceModifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 11.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                "Rest of today", GlanceModifier.defaultWeight(),
+                                TextStyle(c.onSurfaceVariant, 12.5.sp, FontWeight.Bold), maxLines = 1,
+                            )
+                            Text(
+                                if (gap >= 60) "free ${compactMinutes(gap)} · ${rest.size} left" else "${rest.size} left",
+                                TextStyle(c.outline, 11.5.sp, FontWeight.Medium), maxLines = 1,
+                            )
+                        }
                     }
                     itemsIndexed(rest) { i, s ->
-                        WidgetRow(i, rest.size, i == 0 && split.current != null, onClick = openAction) {
+                        val next = i == 0 && split.current != null
+                        WidgetRow(i, rest.size, next, onClick = openAction) {
                             Text(
-                                clock(s.start, h24), GlanceModifier.width(66.dp),
-                                TextStyle(c.onSurfaceVariant, 12.sp, FontWeight.Medium), maxLines = 1,
+                                clock(s.start, h24), GlanceModifier.width(52.dp),
+                                TextStyle(if (next) c.primary else c.onSurfaceVariant, 12.sp, if (next) FontWeight.Bold else FontWeight.Medium),
+                                maxLines = 1,
                             )
                             Text(
                                 s.name + if (s.kind == ClassKind.LAB) " · Lab" else "",
                                 GlanceModifier.defaultWeight(),
-                                TextStyle(c.onSurface, 13.5.sp, FontWeight.Medium), maxLines = 1,
+                                TextStyle(c.onSurface, 13.5.sp, if (next) FontWeight.Bold else FontWeight.Medium), maxLines = 1,
                             )
                             if (placeOf(s).isNotEmpty()) {
-                                Text(placeOf(s), GlanceModifier.padding(start = 10.dp), TextStyle(c.onSurfaceVariant, 12.sp, FontWeight.Normal), maxLines = 1)
+                                Text(
+                                    placeOf(s),
+                                    GlanceModifier.padding(start = 8.dp).cornerRadius(8.dp).background(c.primaryContainer)
+                                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                                    TextStyle(c.onPrimaryContainer, 11.sp, FontWeight.Medium), maxLines = 1,
+                                )
                             }
                         }
                     }
@@ -306,19 +335,23 @@ object TodayWidget : GlanceAppWidget() {
     @Composable
     private fun Hero(day: Day, hero: ClassSlot?, h24: Boolean) {
         val c = GlanceTheme.colors
-        val (fill, ink) = blockColors(false)
         val split = day.split
         val onNow = split.current != null
+        // Situation colour, house roles only: a running/next class is the full primary
+        // block every house hero uses; break and all-done calm down to the container tone.
+        val calm = hero == null || (!onNow && split.done.isNotEmpty())
+        val fill = if (calm) c.primaryContainer else c.primary
+        val ink = if (calm) c.onPrimaryContainer else c.onPrimary
         val pill = when {
             hero == null && day.noClasses -> "No classes today"
             hero == null -> "All done today"
-            onNow -> "Now"
+            onNow -> "\u25cf Now"
             split.done.isEmpty() -> "Next"
             else -> "Break"
         }
         Column(
-            GlanceModifier.fillMaxWidth().padding(top = 6.dp).cornerRadius(22.dp).background(fill)
-                .padding(horizontal = 14.dp, vertical = 12.dp),
+            GlanceModifier.fillMaxWidth().padding(top = 8.dp).cornerRadius(24.dp).background(fill)
+                .padding(horizontal = 16.dp, vertical = 14.dp),
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
@@ -326,46 +359,57 @@ object TodayWidget : GlanceAppWidget() {
                     TextStyle(fill, 11.5.sp, FontWeight.Bold), maxLines = 1,
                 )
                 if (hero != null) {
-                    Text(
-                        "${clock(hero.start, h24)} – ${clock(hero.end, h24)}",
-                        GlanceModifier.padding(start = 8.dp),
-                        TextStyle(ink, 12.5.sp, FontWeight.Medium), maxLines = 1,
-                    )
+                    val code = listOf(hero.code, if (hero.kind == ClassKind.LAB) "Lab" else "")
+                        .filter { it.isNotBlank() }.joinToString(" · ")
+                    if (code.isNotEmpty()) {
+                        Text(code, GlanceModifier.padding(start = 8.dp), TextStyle(ink, 12.sp, FontWeight.Medium), maxLines = 1)
+                    }
+                    Spacer(GlanceModifier.defaultWeight())
+                    // Bucketed, so it stays honest between boundary wakes.
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            remainingBucket(if (onNow) hero.end - day.minute else hero.start - day.minute),
+                            TextStyle(ink, 17.sp, FontWeight.Bold), maxLines = 1,
+                        )
+                        Text(if (onNow) "left" else "to go", TextStyle(ink, 10.5.sp, FontWeight.Medium), maxLines = 1)
+                    }
                 }
             }
             Text(
                 hero?.name ?: day.nextDayHint ?: if (day.noClasses) "Nothing on the timetable" else "That's the day",
-                GlanceModifier.padding(top = 3.dp),
-                TextStyle(ink, 20.sp, FontWeight.Bold), maxLines = 1,
+                GlanceModifier.padding(top = 6.dp),
+                TextStyle(ink, 22.sp, FontWeight.Bold), maxLines = 2,
             )
             if (hero != null) {
-                val rest = listOfNotNull(
-                    hero.code.takeIf { it.isNotBlank() },
-                    if (hero.kind == ClassKind.LAB) "Lab" else null,
-                    if (onNow) {
-                        "ends ${clock(hero.end, h24)} · ${remainingBucket(hero.end - day.minute)} left"
-                    } else {
-                        "in ${remainingBucket(hero.start - day.minute)}"
-                    },
-                )
-                Chips(placeOf(hero), rest, 12.sp)
+                val rest = listOf("${clock(hero.start, h24)} – ${clock(hero.end, h24)}")
+                if (calm) {
+                    // House chips are primaryContainer-toned; on the calm container hero
+                    // they would vanish, so the meta reads as one quiet line instead.
+                    Text(
+                        (listOf(placeOf(hero)) + rest).filter { it.isNotEmpty() }.joinToString("  ·  "),
+                        GlanceModifier.padding(top = 5.dp),
+                        TextStyle(ink, 12.5.sp, FontWeight.Medium), maxLines = 1,
+                    )
+                } else {
+                    Chips(placeOf(hero), rest, 12.sp)
+                }
                 if (onNow && hero.end > hero.start) {
                     val fraction = ((day.minute - hero.start).toFloat() / (hero.end - hero.start)).coerceIn(0f, 1f)
-                    Spacer(GlanceModifier.height(8.dp))
+                    Spacer(GlanceModifier.height(10.dp))
                     // Four equal segments: a snapshot that stays honest between boundary wakes.
                     val filled = (fraction * 4).toInt().coerceIn(0, 4)
-                    Row(GlanceModifier.fillMaxWidth().height(6.dp)) {
+                    Row(GlanceModifier.fillMaxWidth().height(7.dp)) {
                         repeat(4) { i ->
-                            if (i > 0) Spacer(GlanceModifier.width(3.dp))
+                            if (i > 0) Spacer(GlanceModifier.width(4.dp))
                             Box(
-                                GlanceModifier.defaultWeight().fillMaxSize().cornerRadius(3.dp)
+                                GlanceModifier.defaultWeight().fillMaxSize().cornerRadius(4.dp)
                                     .background(if (i < filled) ink else c.primaryContainer),
                             ) {}
                         }
                     }
                 }
             } else if (day.nextDayHint != null && split.done.isNotEmpty()) {
-                Text(day.nextDayHint, GlanceModifier.padding(top = 3.dp), TextStyle(ink, 12.5.sp, FontWeight.Medium), maxLines = 1)
+                Text(day.nextDayHint, GlanceModifier.padding(top = 4.dp), TextStyle(ink, 12.5.sp, FontWeight.Medium), maxLines = 1)
             }
         }
     }
