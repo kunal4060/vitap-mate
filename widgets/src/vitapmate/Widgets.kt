@@ -64,22 +64,35 @@ import vitapmate.observability.Log
 object Widgets {
     const val OPEN_EXTRA = "open"
 
+    /** The Today widget's boundary wake, handled by LiveUpdateReceiver (app layer). */
+    const val TODAY_WAKE_ACTION = "vitapmate.TODAY_WIDGET_WAKE"
+
     const val TALL_DP = 120
 
     const val BADGE_DP = 170
 
     /** Set once the pickers' previews are published; renamed when a widget's look changes, so they publish again. */
-    private const val PREVIEW_SET = "preview_set_widgets"
+    private const val PREVIEW_SET = "preview_set_widgets_today"
 
     private val receivers: List<Pair<GlanceAppWidget, KClass<out GlanceAppWidgetReceiver>>> = listOf(
         TimetableWidget to TimetableWidgetReceiver::class,
         AttendanceWidget to AttendanceWidgetReceiver::class,
         ExamsWidget to ExamsWidgetReceiver::class,
         MessWidget to MessWidgetReceiver::class,
+        TodayWidget to TodayWidgetReceiver::class,
     )
 
     suspend fun refresh(context: Context) {
         offMain("widget", "refresh") { draw(context) }
+    }
+
+    /** Redraws only the Today widget (its boundary wake); cancels the wake when none is placed. */
+    suspend fun refreshToday(context: Context) {
+        offMain("widget", "refresh today") {
+            val placed = GlanceAppWidgetManager(context)
+                .getGlanceIds(TodayWidget::class.java).isNotEmpty()
+            if (placed) TodayWidget.updateAll(context) else TodayWidget.cancelWake(context)
+        }
     }
 
     private suspend fun draw(context: Context) {

@@ -322,3 +322,34 @@ fn calendar_events_join_runs_of_marked_days() {
     assert_eq!((events[5].end - events[5].start) / DAY_MS, 2);
     assert_eq!(events[6].title, "Holiday");
 }
+
+#[test]
+fn today_classes_stays_today_after_the_last_class_and_on_empty_days() {
+    // On now: today's whole shaped list, done included.
+    let now = now_of(at(D, 560), &inputs());
+    assert_eq!(
+        now.today_classes
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>(),
+        ["Maths", "Physics"]
+    );
+    // After the last class class_up jumps to tomorrow, today_classes does not:
+    // the Today widget's done list is still today's.
+    let now = now_of(at(D, 1300), &inputs());
+    assert_eq!(now.today_classes.len(), 2);
+    // A day with no classes is empty, distinct from no timetable at all.
+    let mut sparse = inputs();
+    sparse.days = Some(vec![(D, vec![]), (D + 1, vec![class(480, "Biology")])]);
+    let now = now_of(at(D, 600), &sparse);
+    assert!(now.today_classes.is_empty());
+    assert!(matches!(now.class_up, ClassUp::Up { day, .. } if day == D + 1));
+    let empty = Inputs {
+        days: None,
+        exams: None,
+        ..inputs()
+    };
+    let now = now_of(at(D, 600), &empty);
+    assert!(now.today_classes.is_empty());
+    assert_eq!(now.class_up, ClassUp::NoTimetable);
+}

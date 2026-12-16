@@ -53,7 +53,9 @@ class MainActivity : ComponentActivity() {
         AppCore.onPlatformCleanup = { kind ->
             when (kind) {
                 PlatformCleanup.RESCHEDULE_BACKGROUND_SYNC -> BackgroundSync.apply(applicationContext)
-                PlatformCleanup.STUDENT_FORGOTTEN,
+                // Widgets must not keep the previous student's day on the home/lock screen.
+                PlatformCleanup.STUDENT_FORGOTTEN ->
+                    AppScope.launch { Widgets.refresh(applicationContext) }
                 PlatformCleanup.MAIL_SOURCES_CHANGED,
                 PlatformCleanup.CLEAR_WEB_VIEW_COOKIES -> {}
             }

@@ -137,6 +137,8 @@
       <intent-filter>
         <action android:name="android.intent.action.BOOT_COMPLETED" />
         <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+        <action android:name="android.intent.action.TIME_SET" />
+        <action android:name="android.intent.action.TIMEZONE_CHANGED" />
       </intent-filter>
     </receiver>
     <!-- Push from the edge: new FCM tokens and messages (PushService.kt). -->
@@ -192,6 +194,13 @@
         <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
       </intent-filter>
       <meta-data android:name="android.appwidget.provider" android:resource="@xml/mess_widget" />
+    </receiver>
+    <!-- Home-screen widget: today's classes around the one on now (TodayWidget.kt). -->
+    <receiver android:name="vitapmate.TodayWidgetReceiver" android:exported="true" android:label="@string/widget_today">
+      <intent-filter>
+        <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+      </intent-filter>
+      <meta-data android:name="android.appwidget.provider" android:resource="@xml/today_widget" />
     </receiver>
     <!-- Quick Settings tile that switches In class (ClassTile.kt). -->
     <service

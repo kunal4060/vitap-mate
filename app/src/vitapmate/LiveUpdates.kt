@@ -343,6 +343,11 @@ class LiveUpdateReceiver : BroadcastReceiver() {
             try {
                 Settings.ensureLoaded(app)
                 AppCore.start(app)
+                if (intent.action == Widgets.TODAY_WAKE_ACTION) {
+                    // The Today widget's class-boundary wake redraws only itself.
+                    Widgets.refreshToday(app)
+                    return@launch
+                }
                 LiveUpdates.refresh(app, "live.alarm")
                 ClassMode.refresh(app, "classmode.alarm")
                 Widgets.refresh(app)

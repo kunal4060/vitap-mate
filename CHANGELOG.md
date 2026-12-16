@@ -6,6 +6,7 @@ Append user-facing bullets under `[Unreleased]`; run `mise run release-prep` (au
 ## [Unreleased]
 
 ### New
+- Added a Today widget: today's done classes above the class on now (big, with its room and time left) and the rest of the day below, updating at class boundaries instead of on a timer.
 
 ### Improved
 

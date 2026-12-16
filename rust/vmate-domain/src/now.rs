@@ -83,6 +83,9 @@ pub struct Now {
     pub today: i32,
     pub minute: i32,
     pub class_up: ClassUp,
+    /// Today's shaped classes, start-sorted; empty on a no-class day (or no timetable,
+    /// which `class_up` distinguishes). The Today widget splits these around `minute`.
+    pub today_classes: Vec<ClassSlot>,
     /// The Live update's class; None while class Live updates are off.
     pub live_class: Option<LiveClass>,
     /// The Live update's exam paper; None while exam Live updates are off.

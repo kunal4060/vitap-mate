@@ -352,6 +352,7 @@ pub(crate) fn now_of(at_ms: i64, inputs: &Inputs) -> Now {
         today,
         minute,
         class_up,
+        today_classes: todays.to_vec(),
         live_class,
         exam_now,
         papers_ahead,
