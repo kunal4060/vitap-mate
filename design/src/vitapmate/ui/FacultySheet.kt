@@ -43,9 +43,15 @@ import vitapmate.observability.flow
 
 fun FacultyDetail.asMember() = FacultyMember(empId, name, initials, designation, school, cabin, email)
 
+/** A saved detail page is due a background refresh after a week (the Rust prefetch uses the same TTL). */
+private fun facultyDetailStale(updatedAt: Long): Boolean =
+    updatedAt <= 0 || System.currentTimeMillis() / 1000 - updatedAt >= 7 * 24 * 60 * 60
+
 /**
  * One faculty member's details: the saved copy ([initial], else read here) at once, fetched when
- * nothing is saved or on Refresh. [onFetched] gets each fetched copy; [onLeave] closes every sheet
+ * nothing is saved, refreshed quietly in the background when the saved copy is over a week old
+ * (the saved cabin stays on screen meanwhile, and a failed refresh keeps it without a banner),
+ * or on Refresh. [onFetched] gets each fetched copy; [onLeave] closes every sheet
  * in the way when a problem's button opens another screen. Logs as [src].
  */
 @OptIn(ExperimentalMaterial3Api::class)
@@ -64,7 +70,7 @@ fun FacultyDetailSheet(
     // True from the first frame when the saved copy still has to be read.
     var fetching by remember(member.empId) { mutableStateOf(initial == null) }
 
-    suspend fun fetch(trigger: String) {
+    suspend fun fetch(trigger: String, quiet: Boolean = false) {
         if (fetching) return
         fetching = true
         problem = null
@@ -79,17 +85,22 @@ fun FacultyDetailSheet(
             }.onSuccess {
                 detail = it
                 onFetched(it)
-            }.onFailure { problem = problemOf(it, flowId) }
+            }.onFailure { if (!quiet) problem = problemOf(it, flowId) }
         } finally {
             fetching = false
         }
     }
 
     LaunchedEffect(member.empId) {
-        if (detail != null) return@LaunchedEffect
-        detail = attempt { coreFlow("faculty.cached") { core, id -> core.cachedFacultyDetail(id, member.empId) } }.getOrNull()
-        fetching = false
-        if (detail == null) fetch("open")
+        if (detail == null) {
+            detail = attempt { coreFlow("faculty.cached") { core, id -> core.cachedFacultyDetail(id, member.empId) } }.getOrNull()
+            fetching = false
+        }
+        // A week-old saved copy still opens at once; the refresh behind it
+        // only replaces it on success, so offline or a dead session leaves
+        // the known cabin exactly as it was.
+        val shown = detail
+        if (shown == null) fetch("open") else if (facultyDetailStale(shown.updatedAt)) fetch("stale", quiet = true)
     }
     LaunchedEffect(detail, fetching, problem) {
         StateRegistry.report(

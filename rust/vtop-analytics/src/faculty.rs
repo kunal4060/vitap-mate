@@ -262,6 +262,148 @@ pub fn match_faculty_entry<'a>(
     best.map(|(_, entry)| entry)
 }
 
+/// How long a cached faculty detail page (cabin, email, photo, open hours) is
+/// trusted before a background refresh is due. Cabins move rarely, so a week
+/// keeps VTOP load at a handful of requests per student per week while a moved
+/// cabin still corrects itself without the student tapping Refresh.
+pub const FACULTY_DETAIL_TTL_SECS: i64 = 7 * 24 * 60 * 60;
+
+/// Whether a detail page saved at `update_time` (unix seconds, `0` when the
+/// saved copy carries none) is due a refresh at `now_unix`. A timestamp ahead
+/// of the clock (clock set back, timezone jump) is fresh, never a reason to
+/// refetch on every open.
+pub fn faculty_detail_stale(update_time: u64, now_unix: i64) -> bool {
+    update_time == 0 || now_unix.saturating_sub(update_time as i64) >= FACULTY_DETAIL_TTL_SECS
+}
+
+/// [`match_faculty_entry`] held to the standard a background prefetch needs:
+/// the student never asked for this fetch, so a wrong person is worse than a
+/// missing cabin. Only an exact employee id, an exact name, or a name that
+/// abbreviates to exactly one directory entry matches; the fuzzy
+/// edit-distance tier never does, a school suffix must agree, and two entries
+/// tied at the best tier match nothing (the sheet's own tap still resolves
+/// them the old way, with the student looking at the result).
+pub fn match_faculty_entry_strict<'a>(
+    query: &str,
+    entries: &'a [FacultyDirectoryEntry],
+) -> Option<&'a FacultyDirectoryEntry> {
+    let parsed = parse_query(query);
+    if let Some(ref wanted_id) = parsed.emp_id {
+        let mut exact = entries.iter().filter(|e| e.emp_id == *wanted_id);
+        return match (exact.next(), exact.next()) {
+            (Some(entry), None) => Some(entry),
+            _ => None,
+        };
+    }
+    if parsed.words.is_empty() {
+        return None;
+    }
+    let mut src_sorted = parsed.words.clone();
+    src_sorted.sort_unstable();
+    let src_joined = src_sorted.concat();
+
+    // Lower tier is better; only the best tier's entries are candidates, and
+    // only a single distinct employee id among them is unambiguous.
+    let mut best_tier: Option<u8> = None;
+    let mut best: Option<&FacultyDirectoryEntry> = None;
+    let mut ambiguous = false;
+    for entry in entries {
+        if let Some(hint) = parsed.school.as_deref()
+            && !school_hint_matches(hint, &entry.school)
+        {
+            continue;
+        }
+        let tgt_words = clean_words(&entry.name);
+        if tgt_words.is_empty() {
+            continue;
+        }
+        let mut tgt_sorted = tgt_words.clone();
+        tgt_sorted.sort_unstable();
+        let tier = if src_joined == tgt_sorted.concat() {
+            0
+        } else if words_subset_match(&parsed.words, &tgt_words) {
+            1
+        } else if initial_expanded_match(&parsed.words, &tgt_words) {
+            2
+        } else {
+            continue;
+        };
+        match best_tier {
+            None => {
+                best_tier = Some(tier);
+                best = Some(entry);
+                ambiguous = false;
+            }
+            Some(current) if tier < current => {
+                best_tier = Some(tier);
+                best = Some(entry);
+                ambiguous = false;
+            }
+            Some(current) if tier == current && best.is_some_and(|b| b.emp_id != entry.emp_id) => {
+                ambiguous = true;
+            }
+            _ => {}
+        }
+    }
+    if ambiguous { None } else { best }
+}
+
+/// Whether a timetable school suffix (`SCOPE`, `SAS`, ...) can belong to a
+/// directory entry whose school is written out in full ("School of Computer
+/// Science & Engineering"): the two VTOP pages name the same school
+/// differently, so comparing them literally would match nobody. A suffix
+/// this table does not know vetoes nobody — uniqueness of the name still
+/// guards the match — while a known suffix excludes entries from other
+/// schools, which is what settles a name two schools both have.
+fn school_hint_matches(hint: &str, school: &str) -> bool {
+    if school.is_empty() || school.eq_ignore_ascii_case(hint) {
+        return true;
+    }
+    let full = match hint.to_ascii_uppercase().as_str() {
+        "SCOPE" => "School of Computer Science & Engineering",
+        "SAS" => "School of Advanced Sciences",
+        "SENSE" => "School of Electronics Engineering",
+        "VISH" => "School of Social Sciences and Humanities",
+        _ => return true,
+    };
+    school.eq_ignore_ascii_case(full)
+}
+
+/// The employee ids whose detail pages a background prefetch should fetch:
+/// only faculty named on the student's own timetable (`timetable_faculty`,
+/// one string per slot, repeats expected), each matched strictly (see
+/// [`match_faculty_entry_strict`]), de-duplicated in first-seen order, and
+/// only when no detail page is cached or the cached one is stale
+/// ([`faculty_detail_stale`]). `cached_update_times` maps employee id to the
+/// saved detail page's `update_time`. Everyone else in the directory is
+/// never fetched unasked.
+pub fn faculty_prefetch_ids(
+    timetable_faculty: &[String],
+    entries: &[FacultyDirectoryEntry],
+    cached_update_times: &HashMap<String, u64>,
+    now_unix: i64,
+) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for name in timetable_faculty {
+        if name.trim().is_empty() {
+            continue;
+        }
+        let Some(entry) = match_faculty_entry_strict(name, entries) else {
+            continue;
+        };
+        if ids.iter().any(|id| id == &entry.emp_id) {
+            continue;
+        }
+        let fresh = cached_update_times
+            .get(&entry.emp_id)
+            .is_some_and(|&at| !faculty_detail_stale(at, now_unix));
+        if !fresh {
+            ids.push(entry.emp_id.clone());
+        }
+    }
+    ids
+}
+
 /// Builds a [`FacultyLookup`] for a faculty string given the cached directory and an
 /// optional already-cached detail record for the matched `emp_id`.
 pub fn build_lookup(
@@ -571,5 +713,140 @@ mod tests {
             Some("70789")
         );
         assert_eq!(match_faculty_entry("Unknown Person", &entries), None);
+    }
+
+    #[test]
+    fn strict_match_skips_ambiguous_and_fuzzy_names() {
+        let mut entries = sample_entries();
+        // A second Asha Rao in another school: the bare name is ambiguous,
+        // the school suffix settles it, and a wrong suffix matches nobody.
+        entries.push(FacultyDirectoryEntry {
+            emp_id: "70999".into(),
+            name: "Dr. Asha Rao".into(),
+            designation: "Assistant Professor".into(),
+            school: "SENSE".into(),
+        });
+        assert_eq!(match_faculty_entry_strict("Asha Rao", &entries), None);
+        assert_eq!(
+            match_faculty_entry_strict("Asha Rao - SCOPE", &entries).map(|e| e.emp_id.as_str()),
+            Some("70123")
+        );
+        assert_eq!(match_faculty_entry_strict("Asha Rao - SAS", &entries), None);
+        // Exact id and unambiguous abbreviations still match.
+        assert_eq!(
+            match_faculty_entry_strict("70456 - K Srinivas - SENSE", &entries)
+                .map(|e| e.emp_id.as_str()),
+            Some("70456")
+        );
+        assert_eq!(
+            match_faculty_entry_strict("K Srinivas - SENSE", &entries).map(|e| e.emp_id.as_str()),
+            Some("70456")
+        );
+        assert_eq!(
+            match_faculty_entry_strict("Bileesh Babu - SCOPE", &entries).map(|e| e.emp_id.as_str()),
+            Some("70789")
+        );
+        // A near-miss spelling is the fuzzy tier: the tap lookup may use it,
+        // a background prefetch must not guess a person from it.
+        assert!(match_faculty_entry("Asha Rqo - SCOPE", &entries).is_some());
+        assert_eq!(
+            match_faculty_entry_strict("Asha Rqo - SCOPE", &entries),
+            None
+        );
+        assert_eq!(match_faculty_entry_strict("", &entries), None);
+        assert_eq!(match_faculty_entry_strict("Unknown Person", &entries), None);
+
+        // Real VTOP shape: the timetable suffix is an acronym, the
+        // directory school is written out in full. They must still match,
+        // and the suffix must still settle a name two schools share.
+        let full_school = vec![
+            FacultyDirectoryEntry {
+                emp_id: "70123".into(),
+                name: "Dr. Asha Rao".into(),
+                designation: "Associate Professor".into(),
+                school: "School of Computer Science & Engineering".into(),
+            },
+            FacultyDirectoryEntry {
+                emp_id: "70999".into(),
+                name: "Dr. Asha Rao".into(),
+                designation: "Assistant Professor".into(),
+                school: "School of Electronics Engineering".into(),
+            },
+        ];
+        assert_eq!(
+            match_faculty_entry_strict("Asha Rao - SCOPE", &full_school).map(|e| e.emp_id.as_str()),
+            Some("70123")
+        );
+        assert_eq!(
+            match_faculty_entry_strict("Asha Rao - SENSE", &full_school).map(|e| e.emp_id.as_str()),
+            Some("70999")
+        );
+        assert_eq!(
+            match_faculty_entry_strict("Asha Rao - SAS", &full_school),
+            None
+        );
+        assert_eq!(match_faculty_entry_strict("Asha Rao", &full_school), None);
+    }
+
+    #[test]
+    fn detail_staleness_uses_a_week_and_tolerates_clock_skew() {
+        let now = 1_750_000_000;
+        assert!(faculty_detail_stale(0, now));
+        assert!(!faculty_detail_stale((now - 60) as u64, now));
+        assert!(!faculty_detail_stale(
+            (now - FACULTY_DETAIL_TTL_SECS + 1) as u64,
+            now
+        ));
+        assert!(faculty_detail_stale(
+            (now - FACULTY_DETAIL_TTL_SECS) as u64,
+            now
+        ));
+        assert!(faculty_detail_stale(
+            (now - FACULTY_DETAIL_TTL_SECS - 86_400) as u64,
+            now
+        ));
+        // Saved "in the future" after the clock moved back: fresh, not a
+        // refetch on every open until real time catches up.
+        assert!(!faculty_detail_stale((now + 86_400) as u64, now));
+    }
+
+    #[test]
+    fn prefetch_selects_only_own_teachers_once_and_only_when_due() {
+        let entries = sample_entries();
+        let now = 1_750_000_000;
+        // Own timetable: Asha three times (theory + lab slots), Srinivas
+        // once, one name VTOP's directory cannot settle, one blank slot.
+        // Bileesh is in the directory but not this student's teacher.
+        let timetable: Vec<String> = [
+            "Dr. Asha Rao - SCOPE",
+            "KANKANALA SRINIVAS - SENSE",
+            "Asha Rao - SCOPE",
+            "70123 - Dr. Asha Rao - SCOPE",
+            "Unknown Person",
+            "",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let mut cached = HashMap::new();
+        // Asha's detail is fresh: only Srinivas is due, exactly once.
+        cached.insert("70123".to_owned(), (now - 3_600) as u64);
+        assert_eq!(
+            faculty_prefetch_ids(&timetable, &entries, &cached, now),
+            vec!["70456".to_owned()]
+        );
+        // Asha's detail crosses the TTL: she is due again, first-seen order.
+        cached.insert("70123".to_owned(), (now - FACULTY_DETAIL_TTL_SECS) as u64);
+        assert_eq!(
+            faculty_prefetch_ids(&timetable, &entries, &cached, now),
+            vec!["70123".to_owned(), "70456".to_owned()]
+        );
+        // Nothing cached: both own teachers, never Bileesh.
+        assert_eq!(
+            faculty_prefetch_ids(&timetable, &entries, &HashMap::new(), now),
+            vec!["70123".to_owned(), "70456".to_owned()]
+        );
+        // An empty timetable prefetches nobody, however empty the cache.
+        assert!(faculty_prefetch_ids(&[], &entries, &HashMap::new(), now).is_empty());
     }
 }

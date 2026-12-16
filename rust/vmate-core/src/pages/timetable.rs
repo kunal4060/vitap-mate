@@ -95,7 +95,13 @@ impl Core {
         traced("fetch_timetable", &flow, async {
             let data = self.fetch(&spec::TIMETABLE, None, &[]).await?;
             info!(slots = data.slots.len(), "timetable");
-            Ok(data.into())
+            let timetable: Timetable = data.into();
+            // The student's teachers are known now: fetch their cabins,
+            // emails and photos in the background (missing or week-old
+            // copies only), so the class sheet and the Faculty directory
+            // have them before the first tap. Never blocks this fetch.
+            self.spawn_faculty_prefetch();
+            Ok(timetable)
         })
         .await
     }

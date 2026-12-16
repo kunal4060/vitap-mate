@@ -8,6 +8,7 @@ Append user-facing bullets under `[Unreleased]`; run `mise run release-prep` (au
 ### New
 
 ### Improved
+- Your own teachers' cabins, emails and photos now load in the background after your timetable or the Faculty directory refreshes, so the class sheet and directory cabin search have them before you tap each name; only timetable faculty are fetched, a name that could be two people is skipped, and saved copies refresh weekly without ever blanking a known cabin when VTOP or the network fails.
 
 ### Fixed
 
